@@ -1,0 +1,21 @@
+# Dependency directories
+node_modules/
+
+# Environment variables (API Keys)
+.env
+
+# WhatsApp Web JS Session & Cache (VERY IMPORTANT FOR YOUR PROJECT)
+.wwebjs_auth/
+.wwebjs_cache/
+
+# Temporary Uploads folder (Used for our image processing)
+temp_uploads/
+
+# npm debug logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS metadata
+.DS_Store
+Thumbs.db
