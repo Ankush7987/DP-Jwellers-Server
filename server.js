@@ -9,7 +9,8 @@ const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
 require('dotenv').config();
 
 const app = express();
-app.use(cors());
+// ✅ CORS allowed for both Localhost and Production (Vercel)
+app.use(cors({ origin: '*' }));
 app.use(express.json({ limit: '50mb' }));
 
 const tempDir = path.join(__dirname, 'temp_uploads');
@@ -20,11 +21,10 @@ let waStatus = 'initializing';
 let waQrCode = null;
 let campaignProgress = { isActive: false, total: 0, sent: 0, failed: 0, status: 'idle' };
 
-// ✅ FIXED: delay function math logic fixed
 const delay = (ms) => new Promise(res => setTimeout(res, ms));
 const getRandomDelay = (min, max) => Math.floor(Math.random() * (max - min + 1) + min);
 
-// ✅ DEPLOYMENT READY: Puppeteer args added for cloud environments (Render/Vercel)
+// ✅ PRODUCTION READY PUPPETEER CONFIG
 const waClient = new Client({
     authStrategy: new LocalAuth(),
     authTimeoutMs: 60000, 
@@ -44,25 +44,39 @@ const waClient = new Client({
 });
 
 waClient.on('qr', async (qr) => {
-    console.log('📲 QR Code generated, sending to UI...');
+    console.log('📲 QR Code generated, waiting for scan...');
     waQrCode = await QRCode.toDataURL(qr); 
     waStatus = 'needs_scan';
 });
-waClient.on('ready', () => {
-    console.log('\n✅ [SYSTEM] WhatsApp Bot Ready!');
+
+// ✅ FAST UI SYNC: Turant dashboard kholne ke liye
+waClient.on('authenticated', () => {
+    console.log('✅ [SYSTEM] WhatsApp Authenticated!');
     waQrCode = null; waStatus = 'connected';
 });
+
+waClient.on('ready', () => {
+    console.log('\n✅ [SYSTEM] WhatsApp Bot Completely Synced & Ready!');
+    waQrCode = null; waStatus = 'connected';
+});
+
+waClient.on('auth_failure', msg => {
+    console.error('❌ [WHATSAPP] Auth failure:', msg);
+    waStatus = 'needs_scan';
+});
+
 waClient.on('disconnected', () => {
     console.log('❌ [WHATSAPP] Disconnected. Re-initializing...');
     waStatus = 'needs_scan'; waQrCode = null; waClient.initialize(); 
 });
+
 waClient.initialize().catch(err => console.error('❌ [WHATSAPP] Init Error:', err.message));
 
+// --- API ROUTES ---
 app.get('/api/wa-status', (req, res) => res.json({ status: waStatus, qr: waQrCode }));
 app.get('/api/send-progress', (req, res) => res.json(campaignProgress));
 
-
-// --- 1. AI Generation ---
+// 1. AI Generation Route
 async function generateAiImage(prompt, maxRetries = 3) {
     const hfUrl = 'https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0';
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
@@ -71,8 +85,7 @@ async function generateAiImage(prompt, maxRetries = 3) {
                 hfUrl, { inputs: prompt },
                 {
                     headers: { 'Authorization': `Bearer ${process.env.HF_API_KEY.trim()}`, 'Content-Type': 'application/json', 'Accept': 'image/jpeg' },
-                    responseType: 'arraybuffer',
-                    timeout: 60000 
+                    responseType: 'arraybuffer', timeout: 60000 
                 }
             );
             const buffer = Buffer.from(response.data);
@@ -80,10 +93,7 @@ async function generateAiImage(prompt, maxRetries = 3) {
             return `data:image/jpeg;base64,${buffer.toString('base64')}`;
         } catch (error) {
             const status = error.response ? error.response.status : 'Unknown';
-            if (status === 503 && attempt < maxRetries) {
-                await delay(15000);
-                continue;
-            }
+            if (status === 503 && attempt < maxRetries) { await delay(15000); continue; }
             if (attempt === maxRetries) throw new Error(`Failed to generate AI image.`);
             await delay(3000);
         }
@@ -118,71 +128,37 @@ app.post('/api/get-ai-idea', async (req, res) => {
     }
 });
 
-// --- 2. ADVANCED WATERMARK PROCESSOR ---
+// 2. Advanced Watermark Processor Route
 app.post('/api/process-watermark', async (req, res) => {
     try {
         const { base64Image, shopName, phone, address } = req.body;
         if (!base64Image) return res.status(400).json({ success: false, error: "No image provided." });
 
         console.log("⏳ [SYSTEM] Watermarking custom image...");
-
         const imageBuffer = Buffer.from(base64Image.replace(/^data:image\/\w+;base64,/, ""), 'base64');
-
-        const metadata = await sharp(imageBuffer).metadata();
-        const inputWidth = metadata.width || 1080;
-        const inputHeight = metadata.height || 1920;
-
-        const baseSharp = sharp(imageBuffer)
-            .resize(1080, 1920, { 
-                fit: 'cover', 
-                position: 'top', 
-                background: { r: 15, g: 23, b: 42, alpha: 1 } 
-            })
-            .jpeg();
-
-        const canvasWidth = 1080;
-        const canvasHeight = 1920;
+        const baseSharp = sharp(imageBuffer).resize(1080, 1920, { fit: 'cover', position: 'top', background: { r: 15, g: 23, b: 42, alpha: 1 } }).jpeg();
         
-        const footerHeight = Math.floor(canvasHeight * 0.25);
-        const footerBand = await sharp({
-            create: {
-                width: canvasWidth,
-                height: footerHeight,
-                channels: 4,
-                background: { r: 15, g: 23, b: 42, alpha: 0.85 }
-            }
-        }).png().toBuffer();
+        const footerHeight = Math.floor(1920 * 0.25);
+        const footerBand = await sharp({ create: { width: 1080, height: footerHeight, channels: 4, background: { r: 15, g: 23, b: 42, alpha: 0.85 } } }).png().toBuffer();
 
-        const createSvgText = (text, size, color, weight) => Buffer.from(`
-            <svg width="1000" height="120">
-                <text x="50%" y="50%" dy=".3em" text-anchor="middle" font-size="${size}" fill="${color}" font-weight="${weight}" font-family="Georgia, serif">
-                    ${text}
-                </text>
-            </svg>`);
+        const createSvgText = (text, size, color, weight) => Buffer.from(`<svg width="1000" height="120"><text x="50%" y="50%" dy=".3em" text-anchor="middle" font-size="${size}" fill="${color}" font-weight="${weight}" font-family="Georgia, serif">${text}</text></svg>`);
 
-        const shopNameSvg = createSvgText(shopName, 75, '#d4af37', 'bold'); 
-        const addressSvg = createSvgText(`📍 ${address}`, 35, '#ffffff', 'normal'); 
-        const phoneSvg = createSvgText(`📞 ${phone}`, 45, '#4ade80', 'bold'); 
-
-        const finalBuffer = await baseSharp
-            .composite([
-                { input: footerBand, top: canvasHeight - footerHeight, left: 0 },
-                { input: shopNameSvg, top: canvasHeight - footerHeight + 60, left: 40 }, 
-                { input: addressSvg, top: canvasHeight - footerHeight + 180, left: 40 }, 
-                { input: phoneSvg, top: canvasHeight - footerHeight + 250, left: 40 }   
-            ])
-            .toBuffer();
+        const finalBuffer = await baseSharp.composite([
+            { input: footerBand, top: 1920 - footerHeight, left: 0 },
+            { input: createSvgText(shopName, 75, '#d4af37', 'bold'), top: 1920 - footerHeight + 60, left: 40 }, 
+            { input: createSvgText(`📍 ${address}`, 35, '#ffffff', 'normal'), top: 1920 - footerHeight + 180, left: 40 }, 
+            { input: createSvgText(`📞 ${phone}`, 45, '#4ade80', 'bold'), top: 1920 - footerHeight + 250, left: 40 }   
+        ]).toBuffer();
 
         console.log("✅ [SYSTEM] Watermark applied successfully.");
         res.status(200).json({ success: true, processedImageUrl: `data:image/jpeg;base64,${finalBuffer.toString('base64')}` });
-
     } catch (error) {
         console.error("🚨 [SYSTEM_ERROR]: Watermarking failed:", error.message);
         res.status(500).json({ success: false, error: "Image processing failed." });
     }
 });
 
-// --- 3. BULK SENDER ---
+// 3. Bulk Sender Route
 app.post('/api/send-poster', async (req, res) => {
     if (waStatus !== 'connected') return res.status(400).json({ error: "WhatsApp not connected." });
     if (campaignProgress.isActive) return res.status(400).json({ error: "A campaign is already running!" });
@@ -212,9 +188,7 @@ app.post('/api/send-poster', async (req, res) => {
                         if (hasImage) { await waClient.sendMessage(chatId, media, { caption: caption || '' }); } 
                         else { await waClient.sendMessage(chatId, caption); }
                         campaignProgress.sent++;
-                    } catch (err) {
-                        campaignProgress.failed++;
-                    }
+                    } catch (err) { campaignProgress.failed++; }
                 }
                 if (i < numbers.length - 1) {
                     if ((i + 1) % 15 === 0) { await delay(60000); } 
